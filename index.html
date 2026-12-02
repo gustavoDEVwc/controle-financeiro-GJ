@@ -176,16 +176,28 @@
               <i data-lucide="arrow-down-right" class="w-4 h-4 text-red-300"></i>
             </div>
             <div class="min-w-0">
-              <p class="text-[11px] text-blue-200">Despesas</p>
+              <p class="text-[11px] text-blue-200">Despesas pagas no mês</p>
               <p id="total-expense" class="text-sm font-bold text-red-300 truncate">R$ 0,00</p>
             </div>
           </div>
+        </div>
+        <div class="mt-3 pt-3 border-t border-white/15 flex items-center justify-between gap-3">
+          <p class="text-xs text-blue-200">Crédito/contas pendentes</p>
+          <button onclick="switchTab('credit')" class="text-sm font-bold text-white"><span id="dashboard-pending-total">R$ 0,00</span> · <span id="dashboard-pending-count">0</span> pendentes</button>
         </div>
       </div>
     </header>
 
     <!-- CONTEÚDO DAS ABAS -->
     <main class="flex-1 px-4 pt-4 space-y-4">
+      <section id="view-credit" class="hidden space-y-4">
+        <div class="bg-white rounded-3xl p-5 shadow-sm border border-slate-100">
+          <h3 class="text-base font-bold text-slate-800">Crédito e contas a pagar</h3>
+          <p class="text-xs text-slate-500 mt-1">Crédito, boletos e recorrências só afetam o saldo quando marcados como pagos.</p>
+          <div class="mt-3 p-3 rounded-2xl bg-amber-50 text-amber-800 flex justify-between"><span class="text-xs font-semibold">Total pendente</span><strong id="credit-pending-total">R$ 0,00</strong></div>
+          <div id="credit-pending-list" class="divide-y divide-slate-100 mt-2"></div>
+        </div>
+      </section>
 
       <!-- =============================================================== -->
       <!-- ABA 1: RESUMO / DASHBOARD                                       -->
@@ -505,7 +517,7 @@
   <!-- BARRA DE NAVEGAÇÃO INFERIOR FIXA (ESTILO NATIVO iOS)                  -->
   <!-- ===================================================================== -->
   <nav id="bottom-nav" class="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-lg border-t border-slate-200/80 safe-bottom-nav px-4 pt-2">
-    <div class="max-w-lg mx-auto grid grid-cols-5 items-center relative">
+    <div class="max-w-lg mx-auto grid grid-cols-6 items-center relative">
       <!-- Aba Dashboard -->
       <button onclick="switchTab('dashboard')" id="nav-btn-dashboard"
         class="flex flex-col items-center justify-center py-1 text-[#103D82] transition-colors">
@@ -518,6 +530,12 @@
         class="flex flex-col items-center justify-center py-1 text-slate-400 hover:text-slate-600 transition-colors">
         <i data-lucide="list-ordered" class="w-5 h-5 mb-1"></i>
         <span class="text-[11px] font-semibold">Extrato</span>
+      </button>
+
+      <button onclick="switchTab('credit')" id="nav-btn-credit"
+        class="flex flex-col items-center justify-center py-1 text-slate-400 hover:text-slate-600 transition-colors">
+        <i data-lucide="credit-card" class="w-5 h-5 mb-1"></i>
+        <span class="text-[11px] font-semibold">Crédito</span>
       </button>
 
       <!-- Botão Central Flutuante (+ Novo Lançamento) -->
@@ -643,6 +661,7 @@
           </div>
         </div>
 
+        <label class="flex items-start gap-2.5 rounded-2xl border border-slate-200 p-3 bg-white text-xs text-slate-600"><input type="checkbox" id="tx-recurring" class="mt-0.5 accent-[#103D82]" /><span><strong class="text-slate-800">Conta recorrente mensal</strong><br>Cria 12 vencimentos mensais pendentes para boletos e assinaturas.</span></label>
         <!-- Parcelamento (Apenas na criação) -->
         <div id="installments-section" class="bg-slate-50 p-4 rounded-2xl border border-slate-200/80 space-y-2">
           <div class="flex items-center justify-between">

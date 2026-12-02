@@ -462,9 +462,10 @@ window.switchTab = (tabName) => {
   state.activeTab = tabName;
   document.getElementById("view-dashboard").classList.toggle("hidden", tabName !== "dashboard");
   document.getElementById("view-transactions").classList.toggle("hidden", tabName !== "transactions");
+  document.getElementById("view-credit").classList.toggle("hidden", tabName !== "credit");
   document.getElementById("view-settings").classList.toggle("hidden", tabName !== "settings");
 
-  const navIds = ["dashboard", "transactions", "settings"];
+  const navIds = ["dashboard", "transactions", "credit", "settings"];
   navIds.forEach((id) => {
     const btn = document.getElementById(`nav-btn-${id}`);
     if (!btn) return;
@@ -634,7 +635,10 @@ window.renderApp = () => {
   document.getElementById("current-month-label").textContent = monthName;
 
   const prefix = getMonthYearPrefix(state.selectedYear, state.selectedMonth);
-  const monthTransactions = state.transactions.filter((t) => (t.date || "").startsWith(prefix));
+  const pendingTransactions = state.transactions.filter((t) => t.status === "pending" && t.type !== "income");
+  const monthTransactions = state.transactions.filter((t) =>
+    t.status !== "pending" && (t.settlementDate || t.date || "").startsWith(prefix)
+  );
 
   // 2. Calcula saldos individuais por conta no mês selecionado
   const accountTotals = {
@@ -656,8 +660,20 @@ window.renderApp = () => {
     }
   });
 
+  const accumulated = {
+    Todas: { income: 0, expense: 0 }, Conjunta: { income: 0, expense: 0 },
+    Gustavo: { income: 0, expense: 0 }, Jessica: { income: 0, expense: 0 }
+  };
+  state.transactions.filter((t) => t.status !== "pending" && (t.settlementDate || t.date || "") < `${prefix}-01`).forEach((tx) => {
+    const val = Number(tx.amount) || 0;
+    const acc = accumulated[tx.account] ? tx.account : "Conjunta";
+    const field = tx.type === "income" ? "income" : "expense";
+    accumulated.Todas[field] += val;
+    accumulated[acc][field] += val;
+  });
+
   ["Todas", "Conjunta", "Gustavo", "Jessica"].forEach((acc) => {
-    const bal = accountTotals[acc].income - accountTotals[acc].expense;
+    const bal = accumulated[acc].income - accumulated[acc].expense + accountTotals[acc].income - accountTotals[acc].expense;
     const el = document.getElementById(`bal-${acc}`);
     if (el) {
       el.textContent = formatCurrency(bal);
@@ -669,19 +685,24 @@ window.renderApp = () => {
 
   // 3. Atualiza Card Principal do Topo
   const activeTotals = accountTotals[state.filterAccount] || accountTotals.Todas;
-  const activeBalance = activeTotals.income - activeTotals.expense;
+  const activeBalance = accumulated[state.filterAccount].income - accumulated[state.filterAccount].expense + activeTotals.income - activeTotals.expense;
   const labels = state.settings.accountLabels;
 
   const subtitleMap = {
-    Todas: "Saldo do Mês (Todas as Contas)",
-    Conjunta: `Saldo do Mês (${labels.Conjunta})`,
-    Gustavo: `Saldo do Mês (${labels.Gustavo})`,
-    Jessica: `Saldo do Mês (${labels.Jessica})`
+    Todas: "Saldo acumulado (Todas as Contas)",
+    Conjunta: `Saldo acumulado (${labels.Conjunta})`,
+    Gustavo: `Saldo acumulado (${labels.Gustavo})`,
+    Jessica: `Saldo acumulado (${labels.Jessica})`
   };
   document.getElementById("balance-subtitle").textContent = subtitleMap[state.filterAccount];
   document.getElementById("total-balance").textContent = formatCurrency(activeBalance);
   document.getElementById("total-income").textContent = formatCurrency(activeTotals.income);
   document.getElementById("total-expense").textContent = formatCurrency(activeTotals.expense);
+  const pendingTotal = pendingTransactions.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+  document.getElementById("dashboard-pending-total").textContent = formatCurrency(pendingTotal);
+  document.getElementById("dashboard-pending-count").textContent = String(pendingTransactions.length);
+  document.getElementById("credit-pending-total").textContent = formatCurrency(pendingTotal);
+  renderPendingTransactions(pendingTransactions);
 
   // 4. Filtra transações para Gráfico e Listas
   const filteredByAccount = monthTransactions.filter((tx) =>
@@ -708,6 +729,35 @@ window.renderApp = () => {
   renderTransactionsList("full-transactions-list", fullyFiltered);
   document.getElementById("transactions-count-badge").textContent =
     `${fullyFiltered.length} ${fullyFiltered.length === 1 ? "item" : "itens"}`;
+};
+
+function renderPendingTransactions(items) {
+  const container = document.getElementById("credit-pending-list");
+  if (!container) return;
+  if (!items.length) {
+    container.innerHTML = '<p class="py-8 text-center text-sm text-slate-500">Nenhuma conta pendente. Registre uma compra no crédito ou uma conta recorrente.</p>';
+    return;
+  }
+  container.innerHTML = [...items].sort((a, b) => (a.date || "").localeCompare(b.date || "")).map((tx) => `
+    <div class="py-3 flex items-center justify-between gap-3">
+      <div class="min-w-0"><p class="text-sm font-bold text-slate-800 truncate">${escapeHtml(tx.description)}</p>
+      <p class="text-xs text-slate-500">${formatDisplayDate(tx.date)} · ${escapeHtml(tx.paymentMethod || "Conta")} · ${escapeHtml(state.settings.accountLabels[tx.account] || tx.account)}</p>
+      <p class="text-sm font-extrabold text-amber-700">${formatCurrency(tx.amount)}</p></div>
+      <button onclick="payPendingTransaction('${tx.id}')" class="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold shrink-0">Pago</button>
+    </div>`).join("");
+}
+
+window.payPendingTransaction = async (txId) => {
+  const tx = state.transactions.find((item) => item.id === txId && item.status === "pending");
+  if (!tx || !state.user) return;
+  try {
+    const ref = doc(db, "artifacts", appId, "public", "data", "couple_transactions", tx.id);
+    await updateDoc(ref, { status: "paid", settlementDate: new Date().toISOString().slice(0, 10), updatedAt: Date.now() });
+    showToast("Pagamento registrado e saldo atualizado.");
+  } catch (err) {
+    console.error("Erro ao registrar pagamento:", err);
+    showToast("Não foi possível registrar o pagamento.");
+  }
 };
 
 function renderPieChart(transactions) {
@@ -982,6 +1032,7 @@ window.openTransactionModal = () => {
   document.getElementById("tx-description").value = "";
   document.getElementById("tx-category").value = state.settings.categories[0]?.name || "Outros";
   document.getElementById("tx-installments").value = "1";
+  document.getElementById("tx-recurring").checked = false;
   document.getElementById("installments-section").classList.remove("hidden");
   document.getElementById("installment-mode-box").classList.add("hidden");
 
@@ -1009,6 +1060,7 @@ window.openEditTransaction = (txId) => {
   document.getElementById("modal-title").textContent = "Editar Lançamento";
   document.getElementById("save-tx-btn").textContent = "Atualizar Lançamento";
   document.getElementById("tx-id").value = tx.id;
+  document.getElementById("tx-recurring").checked = false;
   document.getElementById("tx-group-id").value = tx.groupId || "";
   document.getElementById("tx-amount").value = tx.amount;
   document.getElementById("tx-description").value = tx.description;
@@ -1072,8 +1124,30 @@ window.handleTransactionSubmit = async (e) => {
     } else {
       const installments = parseInt(document.getElementById("tx-installments").value, 10) || 1;
       const mode = document.querySelector('input[name="installmentMode"]:checked')?.value || "divide";
+      const recurring = document.getElementById("tx-recurring").checked;
+      const pending = type === "expense" && (/cr[eé]dito|boleto/i.test(paymentMethod) || recurring);
 
-      if (installments === 1) {
+      if (pending) {
+        const count = recurring ? 12 : installments;
+        const batch = writeBatch(db);
+        const groupId = count > 1 ? crypto.randomUUID() : null;
+        for (let i = 0; i < count; i++) {
+          const part = Math.floor((rawAmount / count) * 100) / 100;
+          const value = recurring || mode === "repeat"
+            ? Number(rawAmount.toFixed(2))
+            : Number((i === count - 1 ? rawAmount - part * (count - 1) : part).toFixed(2));
+          const newDocRef = doc(colRef);
+          batch.set(newDocRef, {
+            amount: value,
+            description: recurring ? `${description} (recorrente)` : (count > 1 ? `${description} (${i + 1}/${count})` : description),
+            category, date: addMonthsToDateStr(date, i), account, type: "expense", paymentMethod,
+            status: "pending", recurring, installmentCurrent: i + 1, installmentTotal: count, groupId,
+            createdBy: state.user.email || state.user.uid, createdAt: Date.now() + i
+          });
+        }
+        await batch.commit();
+        showToast(recurring ? "12 contas recorrentes criadas na aba Crédito." : "Conta adicionada como pendente na aba Crédito.");
+      } else if (installments === 1) {
         await addDoc(colRef, {
           amount: Number(rawAmount.toFixed(2)),
           description,
