@@ -24,10 +24,12 @@ body {
 }
 
 /* Previne o zoom automático do Safari ao focar em inputs (font-size >= 16px) */
-input,
-select,
-textarea {
-  font-size: 16px !important;
+@media (max-width: 1023px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
 /* Safe areas */
@@ -79,4 +81,27 @@ textarea {
 }
 .animate-fade-in {
   animation: fadeIn 0.2s ease-out forwards;
+}
+
+/* ===== Layout desktop / notebook (>= 1024px) ===== */
+@media (min-width: 1024px) {
+  body {
+    padding-bottom: 32px;
+  }
+  #bottom-nav {
+    display: none;
+  }
+  /* Resumo em 2 colunas: contas e filtros ocupam a largura toda */
+  #view-dashboard:not(.hidden) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    align-items: start;
+  }
+  #view-dashboard > * {
+    margin-top: 0 !important;
+  }
+  #view-dashboard > .lg-span-2 {
+    grid-column: span 2 / span 2;
+  }
 }

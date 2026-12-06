@@ -41,13 +41,17 @@ const DEFAULT_SETTINGS = {
   categories: DEFAULT_CATEGORIES,
   paymentMethods: ["Pix", "Crédito", "Débito", "Dinheiro"],
   accountLabels: {
-    Conjunta: "Conta Conjunta",
+    Conjunta: "Poupança",
     Gustavo: "Conta Gustavo",
     Jessica: "Conta Jessica"
   },
-  defaultAccount: "Conjunta",
-  defaultPayment: "Pix"
+  defaultAccount: "Gustavo",
+  defaultPayment: "Pix",
+  goals: []
 };
+
+// Aba atual no menu desktop (classe base dos botões)
+const DNAV_BASE = "px-3.5 py-2 rounded-xl text-sm font-bold flex items-center gap-1.5 transition-colors";
 
 // Referências Firestore
 const getTransactionsCollection = () =>
@@ -75,6 +79,7 @@ const state = {
   formPayment: "Pix",
   pendingDeleteTx: null,
   pieChartInstance: null,
+  savingsBalance: 0,
   unsubscribeTx: null,
   unsubscribeSettings: null
 };
@@ -216,9 +221,16 @@ function subscribeToData() {
             ...DEFAULT_SETTINGS.accountLabels,
             ...(data.accountLabels || {})
           },
-          defaultAccount: data.defaultAccount || "Conjunta",
-          defaultPayment: data.defaultPayment || "Pix"
+          defaultAccount: data.defaultAccount || "Gustavo",
+          defaultPayment: data.defaultPayment || "Pix",
+          goals: Array.isArray(data.goals) ? data.goals : []
         };
+        // Migração única: a antiga "Conta Conjunta" passa a ser a Poupança
+        if (/^conta conjunta$/i.test(state.settings.accountLabels.Conjunta)) {
+          state.settings.accountLabels.Conjunta = "Poupança";
+          if (state.settings.defaultAccount === "Conjunta") state.settings.defaultAccount = "Gustavo";
+          persistSettings();
+        }
       } else {
         await setDoc(getSettingsDocRef(), DEFAULT_SETTINGS);
         state.settings = structuredClone(DEFAULT_SETTINGS);
@@ -416,7 +428,7 @@ window.handleRemovePaymentMethod = async (index) => {
 window.handleSaveGeneralSettings = async (e) => {
   e.preventDefault();
   state.settings.accountLabels = {
-    Conjunta: document.getElementById("cfg-label-Conjunta").value.trim() || "Conta Conjunta",
+    Conjunta: document.getElementById("cfg-label-Conjunta").value.trim() || "Poupança",
     Gustavo: document.getElementById("cfg-label-Gustavo").value.trim() || "Conta Gustavo",
     Jessica: document.getElementById("cfg-label-Jessica").value.trim() || "Conta Jessica"
   };
@@ -438,7 +450,9 @@ window.exportTransactionsCSV = () => {
     .sort((a, b) => a.date.localeCompare(b.date))
     .map((t) => {
       const accName = state.settings.accountLabels[t.account] || t.account;
-      const tipoLabel = t.type === "income" ? "Entrada" : "Despesa";
+      const tipoLabel = t.type === "transfer"
+        ? (t.direction === "in" ? "Transferência (entrada)" : "Transferência (saída)")
+        : t.type === "income" ? "Entrada" : "Despesa";
       const val = Number(t.amount || 0).toFixed(2).replace(".", ",");
       const parc = t.installmentTotal > 1 ? `${t.installmentCurrent}/${t.installmentTotal}` : "1/1";
       return `${t.date};${tipoLabel};"${accName}";"${t.category}";"${(t.description || "").replace(/"/g, '""')}";${val};"${t.paymentMethod || "Pix"}";${parc}`;
@@ -464,9 +478,14 @@ window.switchTab = (tabName) => {
   document.getElementById("view-transactions").classList.toggle("hidden", tabName !== "transactions");
   document.getElementById("view-credit").classList.toggle("hidden", tabName !== "credit");
   document.getElementById("view-settings").classList.toggle("hidden", tabName !== "settings");
+  document.getElementById("view-savings").classList.toggle("hidden", tabName !== "savings");
 
-  const navIds = ["dashboard", "transactions", "credit", "settings"];
+  const navIds = ["dashboard", "transactions", "credit", "savings", "settings"];
   navIds.forEach((id) => {
+    const dBtn = document.getElementById(`dnav-btn-${id}`);
+    if (dBtn) {
+      dBtn.className = DNAV_BASE + (id === tabName ? " bg-white/20 text-white" : " text-blue-100 hover:bg-white/10");
+    }
     const btn = document.getElementById(`nav-btn-${id}`);
     if (!btn) return;
     if (id === tabName) {
@@ -580,7 +599,7 @@ function getCategoryMeta(catName) {
 function getAccountBadgeStyle(account) {
   if (account === "Gustavo") return "bg-sky-100 text-sky-700";
   if (account === "Jessica") return "bg-rose-100 text-rose-700";
-  return "bg-purple-100 text-purple-700";
+  return "bg-emerald-100 text-emerald-700";
 }
 
 function escapeHtml(str) {
@@ -589,6 +608,17 @@ function escapeHtml(str) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+// Passa texto com segurança para dentro de onclick="..."
+function jsArg(value) {
+  return escapeHtml(JSON.stringify(String(value)));
+}
+
+// Data local (YYYY-MM-DD). toISOString() usa UTC e muda o dia após ~21h no Brasil.
+function todayStr() {
+  const n = new Date();
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
 }
 
 function showToast(message) {
@@ -613,7 +643,7 @@ function renderCategoryChips() {
     .map((cat) => {
       const active = state.filterCategory === cat.name;
       return `
-        <button onclick="selectCategoryFilter('${escapeHtml(cat.name)}')"
+        <button onclick="selectCategoryFilter(${jsArg(cat.name)})"
           class="shrink-0 px-3.5 py-2 rounded-2xl text-xs font-bold flex items-center gap-1.5 transition-all ${
             active
               ? "bg-[#103D82] text-white shadow-sm"
@@ -642,15 +672,21 @@ window.renderApp = () => {
 
   // 2. Calcula saldos individuais por conta no mês selecionado
   const accountTotals = {
-    Todas: { income: 0, expense: 0 },
-    Conjunta: { income: 0, expense: 0 },
-    Gustavo: { income: 0, expense: 0 },
-    Jessica: { income: 0, expense: 0 }
+    Todas: { income: 0, expense: 0, adj: 0 },
+    Conjunta: { income: 0, expense: 0, adj: 0 },
+    Gustavo: { income: 0, expense: 0, adj: 0 },
+    Jessica: { income: 0, expense: 0, adj: 0 }
   };
 
   monthTransactions.forEach((tx) => {
     const val = Number(tx.amount) || 0;
     const acc = accountTotals[tx.account] ? tx.account : "Conjunta";
+    if (tx.type === "transfer") {
+      const signed = tx.direction === "in" ? val : -val;
+      accountTotals.Todas.adj += signed;
+      accountTotals[acc].adj += signed;
+      return;
+    }
     if (tx.type === "income") {
       accountTotals.Todas.income += val;
       accountTotals[acc].income += val;
@@ -661,19 +697,27 @@ window.renderApp = () => {
   });
 
   const accumulated = {
-    Todas: { income: 0, expense: 0 }, Conjunta: { income: 0, expense: 0 },
-    Gustavo: { income: 0, expense: 0 }, Jessica: { income: 0, expense: 0 }
+    Todas: { income: 0, expense: 0, adj: 0 }, Conjunta: { income: 0, expense: 0, adj: 0 },
+    Gustavo: { income: 0, expense: 0, adj: 0 }, Jessica: { income: 0, expense: 0, adj: 0 }
   };
   state.transactions.filter((t) => t.status !== "pending" && (t.settlementDate || t.date || "") < `${prefix}-01`).forEach((tx) => {
     const val = Number(tx.amount) || 0;
     const acc = accumulated[tx.account] ? tx.account : "Conjunta";
+    if (tx.type === "transfer") {
+      const signed = tx.direction === "in" ? val : -val;
+      accumulated.Todas.adj += signed;
+      accumulated[acc].adj += signed;
+      return;
+    }
     const field = tx.type === "income" ? "income" : "expense";
     accumulated.Todas[field] += val;
     accumulated[acc][field] += val;
   });
 
   ["Todas", "Conjunta", "Gustavo", "Jessica"].forEach((acc) => {
-    const bal = accumulated[acc].income - accumulated[acc].expense + accountTotals[acc].income - accountTotals[acc].expense;
+    const bal = accumulated[acc].income - accumulated[acc].expense + accountTotals[acc].income - accountTotals[acc].expense
+      + accumulated[acc].adj + accountTotals[acc].adj;
+    if (acc === "Conjunta") state.savingsBalance = bal;
     const el = document.getElementById(`bal-${acc}`);
     if (el) {
       el.textContent = formatCurrency(bal);
@@ -685,7 +729,8 @@ window.renderApp = () => {
 
   // 3. Atualiza Card Principal do Topo
   const activeTotals = accountTotals[state.filterAccount] || accountTotals.Todas;
-  const activeBalance = accumulated[state.filterAccount].income - accumulated[state.filterAccount].expense + activeTotals.income - activeTotals.expense;
+  const activeBalance = accumulated[state.filterAccount].income - accumulated[state.filterAccount].expense + activeTotals.income - activeTotals.expense
+    + accumulated[state.filterAccount].adj + activeTotals.adj;
   const labels = state.settings.accountLabels;
 
   const subtitleMap = {
@@ -729,6 +774,8 @@ window.renderApp = () => {
   renderTransactionsList("full-transactions-list", fullyFiltered);
   document.getElementById("transactions-count-badge").textContent =
     `${fullyFiltered.length} ${fullyFiltered.length === 1 ? "item" : "itens"}`;
+
+  renderSavings();
 };
 
 function renderPendingTransactions(items) {
@@ -741,9 +788,13 @@ function renderPendingTransactions(items) {
   container.innerHTML = [...items].sort((a, b) => (a.date || "").localeCompare(b.date || "")).map((tx) => `
     <div class="py-3 flex items-center justify-between gap-3">
       <div class="min-w-0"><p class="text-sm font-bold text-slate-800 truncate">${escapeHtml(tx.description)}</p>
-      <p class="text-xs text-slate-500">${formatDisplayDate(tx.date)} · ${escapeHtml(tx.paymentMethod || "Conta")} · ${escapeHtml(state.settings.accountLabels[tx.account] || tx.account)}</p>
+      <p class="text-xs text-slate-500">${formatDisplayDate(tx.date)}${tx.date < todayStr() ? ' <b class="text-red-600">(vencida)</b>' : ""} · ${escapeHtml(tx.paymentMethod || "Conta")} · ${escapeHtml(state.settings.accountLabels[tx.account] || tx.account)}</p>
       <p class="text-sm font-extrabold text-amber-700">${formatCurrency(tx.amount)}</p></div>
-      <button onclick="payPendingTransaction('${tx.id}')" class="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold shrink-0">Pago</button>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button onclick="openEditTransaction('${tx.id}')" class="px-2.5 py-2 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold">Editar</button>
+        <button onclick="requestDeleteTransaction('${tx.id}')" class="px-2.5 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold">Excluir</button>
+        <button onclick="payPendingTransaction('${tx.id}')" class="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Pago</button>
+      </div>
     </div>`).join("");
 }
 
@@ -752,7 +803,7 @@ window.payPendingTransaction = async (txId) => {
   if (!tx || !state.user) return;
   try {
     const ref = doc(db, "artifacts", appId, "public", "data", "couple_transactions", tx.id);
-    await updateDoc(ref, { status: "paid", settlementDate: new Date().toISOString().slice(0, 10), updatedAt: Date.now() });
+    await updateDoc(ref, { status: "paid", settlementDate: todayStr(), updatedAt: Date.now() });
     showToast("Pagamento registrado e saldo atualizado.");
   } catch (err) {
     console.error("Erro ao registrar pagamento:", err);
@@ -846,7 +897,7 @@ function renderPieChart(transactions) {
       const pct = ((val / totalExpense) * 100).toFixed(1);
       const isSelected = state.filterCategory === cat;
       return `
-        <button onclick="selectCategoryFilter('${isSelected ? "Todas" : escapeHtml(cat)}')"
+        <button onclick="selectCategoryFilter(${jsArg(isSelected ? "Todas" : cat)})"
           class="w-full flex items-center justify-between py-1.5 px-2 rounded-xl hover:bg-slate-50 transition-colors ${
             isSelected ? "bg-blue-50/70 ring-1 ring-[#103D82]/30" : ""
           }">
@@ -878,8 +929,9 @@ function renderTransactionsList(containerId, items) {
 
   container.innerHTML = items
     .map((tx) => {
-      const meta = getCategoryMeta(tx.category);
-      const isIncome = tx.type === "income";
+      const isTransfer = tx.type === "transfer";
+      const meta = isTransfer ? { color: "#0EA5E9", icon: "arrow-left-right" } : getCategoryMeta(tx.category);
+      const isIncome = tx.type === "income" || (isTransfer && tx.direction === "in");
       const accBadge = getAccountBadgeStyle(tx.account);
       const accDisplay = state.settings.accountLabels[tx.account] || tx.account;
       const installmentBadge =
@@ -921,7 +973,7 @@ function renderTransactionsList(containerId, items) {
 
             <div class="flex items-center gap-1 pl-1">
               <button onclick="openEditTransaction('${tx.id}')" aria-label="Editar lançamento"
-                class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-blue-100 text-slate-600 hover:text-[#103D82] flex items-center justify-center transition-colors">
+                class="${isTransfer ? "hidden " : ""}w-8 h-8 rounded-xl bg-slate-100 hover:bg-blue-100 text-slate-600 hover:text-[#103D82] flex items-center justify-center transition-colors">
                 <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
               </button>
               <button onclick="requestDeleteTransaction('${tx.id}')" aria-label="Excluir lançamento"
@@ -949,7 +1001,7 @@ function renderPaymentMethodButtons() {
     .map((m) => {
       const active = state.formPayment === m;
       return `
-        <button type="button" onclick="setPaymentMethod('${escapeHtml(m)}')"
+        <button type="button" onclick="setPaymentMethod(${jsArg(m)})"
           class="py-2.5 px-2 rounded-xl border-2 font-bold text-xs truncate transition-all ${
             active
               ? "border-[#103D82] bg-navy-100/60 text-[#103D82]"
@@ -1244,7 +1296,15 @@ window.confirmDeleteTransaction = async (deleteAllGroup) => {
   if (!tx || !state.user) return;
 
   try {
-    if (deleteAllGroup && tx.groupId) {
+    if (tx.transferId) {
+      const pair = state.transactions.filter((t) => t.transferId === tx.transferId);
+      const batch = writeBatch(db);
+      pair.forEach((item) =>
+        batch.delete(doc(db, "artifacts", appId, "public", "data", "couple_transactions", item.id))
+      );
+      await batch.commit();
+      showToast("Transferência excluída.");
+    } else if (deleteAllGroup && tx.groupId) {
       const groupItems = state.transactions.filter((t) => t.groupId === tx.groupId);
       const batch = writeBatch(db);
       groupItems.forEach((item) => {
@@ -1263,6 +1323,145 @@ window.confirmDeleteTransaction = async (deleteAllGroup) => {
     showToast("Erro ao excluir lançamento.");
   } finally {
     closeDeleteModal();
+  }
+};
+
+// =========================================================================
+// POUPANÇA: METAS E TRANSFERÊNCIAS ENTRE CONTAS
+// =========================================================================
+// Valor guardado numa meta = entradas vinculadas - saídas vinculadas (conta Poupança)
+function goalSaved(goalId) {
+  return state.transactions.reduce((sum, t) => {
+    if (t.goalId !== goalId || t.account !== "Conjunta" || t.status === "pending") return sum;
+    const v = Number(t.amount) || 0;
+    const plus = t.type === "income" || (t.type === "transfer" && t.direction === "in");
+    return sum + (plus ? v : -v);
+  }, 0);
+}
+
+function renderSavings() {
+  const list = document.getElementById("savings-goals-list");
+  if (!list) return;
+  document.getElementById("savings-title").textContent = state.settings.accountLabels.Conjunta;
+  document.getElementById("savings-balance").textContent = formatCurrency(state.savingsBalance);
+
+  const goals = state.settings.goals || [];
+  if (!goals.length) {
+    list.innerHTML = '<p class="py-6 text-center text-sm text-slate-500">Nenhuma meta ainda. Crie uma abaixo (ex: Viagem, Reserva de emergência).</p>';
+    return;
+  }
+
+  const now = new Date();
+  list.innerHTML = goals.map((g) => {
+    const saved = goalSaved(g.id);
+    const done = saved >= g.target;
+    const pct = Math.max(0, Math.min(100, (saved / g.target) * 100));
+    let hint = "";
+    if (g.deadline && !done) {
+      const [y, m] = g.deadline.split("-").map(Number);
+      const months = Math.max(1, (y - now.getFullYear()) * 12 + (m - 1 - now.getMonth()) + 1);
+      hint = `guardar ${formatCurrency((g.target - saved) / months)}/mês até ${String(m).padStart(2, "0")}/${y}`;
+    }
+    const status = done ? "Meta atingida! 🎉" : [`${pct.toFixed(0)}%`, hint].filter(Boolean).join(" · ");
+    return `
+      <div class="rounded-2xl border border-slate-100 p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <p class="text-sm font-bold text-slate-800 truncate">${escapeHtml(g.name)}</p>
+            <p class="text-xs text-slate-500">${formatCurrency(saved)} de ${formatCurrency(g.target)}</p>
+          </div>
+          <button onclick="handleRemoveGoal(${jsArg(g.id)})" class="text-xs font-bold text-red-500 shrink-0">Remover</button>
+        </div>
+        <div class="h-2.5 rounded-full bg-slate-100 mt-3 overflow-hidden">
+          <div class="h-full rounded-full bg-emerald-500" style="width:${pct}%"></div>
+        </div>
+        <p class="text-xs mt-2 ${done ? "text-emerald-600 font-bold" : "text-slate-500"}">${escapeHtml(status)}</p>
+      </div>`;
+  }).join("");
+}
+
+window.handleAddGoal = async (e) => {
+  e.preventDefault();
+  const name = document.getElementById("goal-name").value.trim();
+  const target = parseFloat(document.getElementById("goal-target").value);
+  const deadline = document.getElementById("goal-deadline").value || "";
+  if (!name || !(target > 0)) return;
+  state.settings.goals = [...(state.settings.goals || []), { id: crypto.randomUUID(), name, target: Number(target.toFixed(2)), deadline }];
+  e.target.reset();
+  await persistSettings();
+  showToast("Meta criada!");
+};
+
+window.handleRemoveGoal = async (id) => {
+  if (!confirm("Remover esta meta? Os lançamentos continuam no extrato.")) return;
+  state.settings.goals = (state.settings.goals || []).filter((g) => g.id !== id);
+  await persistSettings();
+  showToast("Meta removida.");
+};
+
+window.updateTransferGoals = () => {
+  const from = document.getElementById("tf-from").value;
+  const to = document.getElementById("tf-to").value;
+  const goals = state.settings.goals || [];
+  const sel = document.getElementById("tf-goal");
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">Sem meta específica</option>' +
+    goals.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`).join("");
+  sel.value = goals.some((g) => g.id === prev) ? prev : "";
+  document.getElementById("tf-goal-box").classList.toggle("hidden", !(goals.length && (from === "Conjunta" || to === "Conjunta")));
+};
+
+window.openTransferModal = (toAccount = "Conjunta") => {
+  const L = state.settings.accountLabels;
+  const opts = ["Conjunta", "Gustavo", "Jessica"]
+    .map((k) => `<option value="${k}">${escapeHtml(L[k])}</option>`).join("");
+  document.getElementById("tf-from").innerHTML = opts;
+  document.getElementById("tf-to").innerHTML = opts;
+  const personal = state.settings.defaultAccount !== "Conjunta" ? state.settings.defaultAccount : "Gustavo";
+  document.getElementById("tf-from").value = toAccount === "Conjunta" ? personal : "Conjunta";
+  document.getElementById("tf-to").value = toAccount;
+  document.getElementById("tf-amount").value = "";
+  document.getElementById("tf-date").value = todayStr();
+  updateTransferGoals();
+  document.getElementById("transfer-modal").classList.remove("hidden");
+};
+
+window.closeTransferModal = () => {
+  document.getElementById("transfer-modal").classList.add("hidden");
+};
+
+window.handleTransferSubmit = async (e) => {
+  e.preventDefault();
+  if (!state.user) return;
+  const from = document.getElementById("tf-from").value;
+  const to = document.getElementById("tf-to").value;
+  const amount = Number(parseFloat(document.getElementById("tf-amount").value).toFixed(2));
+  const date = document.getElementById("tf-date").value;
+  const boxVisible = !document.getElementById("tf-goal-box").classList.contains("hidden");
+  const goalId = (boxVisible && document.getElementById("tf-goal").value) || null;
+
+  if (from === to) { showToast("Escolha contas diferentes."); return; }
+  if (!(amount > 0) || !date) return;
+
+  const L = state.settings.accountLabels;
+  const colRef = getTransactionsCollection();
+  const transferId = crypto.randomUUID();
+  const now = Date.now();
+  const base = {
+    type: "transfer", transferId, amount, date, category: "Transferência", paymentMethod: "Transferência",
+    installmentCurrent: 1, installmentTotal: 1, groupId: null, createdBy: state.user.email || state.user.uid
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(colRef), { ...base, account: from, direction: "out", description: `Transferência para ${L[to]}`, goalId: from === "Conjunta" ? goalId : null, createdAt: now });
+    batch.set(doc(colRef), { ...base, account: to, direction: "in", description: `Transferência de ${L[from]}`, goalId: to === "Conjunta" ? goalId : null, createdAt: now + 1 });
+    await batch.commit();
+    closeTransferModal();
+    showToast("Transferência realizada!");
+  } catch (err) {
+    console.error("Erro na transferência:", err);
+    showToast("Erro ao transferir.");
   }
 };
 
